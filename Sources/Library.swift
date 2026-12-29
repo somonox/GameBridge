@@ -78,10 +78,13 @@ struct Manifest {
         self.flags = flags
         refreshState(in:library)
     }
+    func location(in library:URL) -> URL {
+        library.appendingPathComponent("common",isDirectory:true).appendingPathComponent(folder,isDirectory:true)
+    }
     fileprivate mutating func refreshState(in library:URL) {
         guard let id = game.steam else { return }
         let fm = FileManager.default
-        let installed = library.appendingPathComponent("common",isDirectory:true).appendingPathComponent(folder,isDirectory:true)
+        let installed = location(in:library)
         let downloading = fm.fileExists(atPath:library.appendingPathComponent("downloading/\(id)",isDirectory:true).path)
         if flags & 0xFFFF00 != 0 || (downloading && transfer.incomplete) {
             state = .installing

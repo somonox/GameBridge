@@ -85,7 +85,7 @@ struct GameCard: View {
     let game:Game
     @State private var hover = false
     private var state:GameState { model.states[game.id] ?? .available }
-    private var starting:Bool { model.useMac && game.steam == 3241660 && !model.repoStatus.isEmpty }
+    private var starting:Bool { model.isStarting(game) }
     private var source:String {
         guard game.steam != nil else { return state == .missing ? "파일 없음" : (game.isMSI ? "Windows 설치 파일" : "Windows 실행 파일") }
         switch state {
@@ -135,9 +135,9 @@ struct GameCard: View {
             HStack(spacing:8) {
                 if starting {
                     ProgressView().controlSize(.small).tint(mint)
-                    Text(model.repoStatus).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(mint)
+                    Text(model.startStatus).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(mint)
                     Spacer()
-                    Button("Steam 보기") { model.details(3241660) }.buttonStyle(ActionStyle(compact:true))
+                    Button("Steam 보기") { if let id = game.steam { model.details(id) } }.buttonStyle(ActionStyle(compact:true))
                 } else {
                     if let transfer = model.transfers[game.id] {
                         TransferBar(value:transfer,compact:true)
@@ -199,7 +199,7 @@ struct LibraryView: View {
     @ObservedObject var model:Model
     @State private var dragging = false
     @Environment(\.scenePhase) private var phase
-    private var watchingLibrary: Bool { phase == .active && model.repoStatus.isEmpty && !model.showSetup }
+    private var watchingLibrary: Bool { phase == .active && model.startStatus.isEmpty && !model.showSetup }
     private func performance(_ settings: HighballSettings) -> some View {
         let selection = Binding(get:{ settings },set:model.setPerformance)
         return Menu {
@@ -234,7 +234,7 @@ struct LibraryView: View {
             .background(.white.opacity(0.075),in:RoundedRectangle(cornerRadius:10))
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled(!model.repoStatus.isEmpty)
+        .disabled(!model.startStatus.isEmpty)
         .help("다음에 실행하는 Highball 게임부터 적용됩니다.")
     }
     private var tools: some View {

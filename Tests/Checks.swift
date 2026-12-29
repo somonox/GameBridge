@@ -57,6 +57,59 @@ struct Checks {
         precondition(load() == nil)
     }
 
+    static func checkStart(in library:URL) throws {
+        let fm = FileManager.default, repo = GameStart.repo, other:UInt32 = 1049590
+        func phase(_ id:UInt32,_ player:String,_ runner:String) -> String? { GameStart.phase(id:id,player:player,runner:runner) }
+        let game = "=== launching (waitforexitandrun): wine Game.exe"
+        for id in [repo,other] {
+            precondition(phase(id,"","") == "Steam 연결 중")
+            precondition(phase(id,"","=== building the prefix") == "첫 실행 환경 준비 중")
+            precondition(phase(id,"","=== launching (run): wine iscriptevaluator.exe\n=== helper exited status=0") == "Windows 환경 준비 중")
+            precondition(phase(id,"",game) == "게임 시작 중")
+            precondition(phase(id,"Direct3D:",game) == "그래픽 준비 중")
+            precondition(phase(id,"",game + "\n=== game exited status=0") == nil)
+        }
+        // R.E.P.O. waits for its menu. Other Unity games stop at the first scene.
+        precondition(phase(repo,"Direct3D:\nUnloadTime: 4 ms","") == "그래픽 준비 중")
+        precondition(phase(repo,"Steam - App ID","") == "메뉴 불러오는 중")
+        precondition(phase(repo,"Switch to UI Inputs","") == nil)
+        precondition(phase(other,"Direct3D:\nUnloadTime: 4 ms",game) == nil)
+
+        let base = library.appendingPathComponent("compatdata/\(other)")
+        let logs = base.appendingPathComponent("pfx/drive_c/users/steamuser/AppData/LocalLow/Studio/Game")
+        try fm.createDirectory(at:logs,withIntermediateDirectories:true)
+        let runner = base.appendingPathComponent("protonish-run.log"), player = logs.appendingPathComponent("Player.log")
+        func write(_ text:String,to url:URL,at time:Date) throws {
+            try text.write(to:url,atomically:true,encoding:.utf8)
+            try fm.setAttributes([.modificationDate:time],ofItemAtPath:url.path)
+        }
+        let now = Date(), earlier = now.addingTimeInterval(-60), later = now.addingTimeInterval(5)
+        let finished = "=== notproton run old\n\(game)\n=== game exited status=0\n"
+        var start = GameStart(id:other,library:library,started:now)
+        // Logs from an earlier session must not affect this launch.
+        try write(finished,to:runner,at:earlier)
+        try write("Direct3D:\nUnloadTime: 4 ms",to:player,at:earlier)
+        precondition(start.phase(now:later) == "Steam 연결 중")
+        try write(finished + "=== notproton run new\n" + game,to:runner,at:later)
+        precondition(start.phase(now:later) == "게임 시작 중")
+        precondition(start.phase(now:later.addingTimeInterval(19)) == "게임 시작 중")
+        precondition(start.phase(now:later.addingTimeInterval(20)) == nil)
+        try write("Direct3D:",to:player,at:later)
+        precondition(start.phase(now:later.addingTimeInterval(20)) == "그래픽 준비 중")
+        precondition(start.phase(now:later.addingTimeInterval(60)) == nil)
+        try write("Direct3D:\nUnloadTime: 4 ms\n" + String(repeating:"log line\n",count:20000),to:player,at:later)
+        precondition(start.phase(now:later) == nil)
+
+        for (id,item) in [(UInt32(10),"Game.exe"),(11,"Game.app"),(12,"Contents")] {
+            try fm.createDirectory(at:library.appendingPathComponent("common/\(id)/\(item)"),withIntermediateDirectories:true)
+            try "\"appid\" \"\(id)\"\n\"StateFlags\" \"4\"\n\"installdir\" \"\(id)\"".write(
+                to:library.appendingPathComponent("appmanifest_\(id).acf"),atomically:true,encoding:.utf8)
+            precondition(MacSteam.isWindows(id,in:library) == (item == "Game.exe"))
+        }
+        precondition(!MacSteam.isWindows(13,in:library))
+        print("Launch phases for R.E.P.O., other Unity games, unknown engines and native Mac games passed")
+    }
+
     static func main() throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -77,12 +130,7 @@ struct Checks {
         precondition(MacSteam.state(for:3527290, in:temp) == .ready)
         precondition(MacSteam.state(for:3241660, in:temp) == .available)
         precondition(!MacSteam.hasRunner(at:temp))
-        precondition(RepoStart.phase(player:"",runner:"") == "Steam 연결 중")
-        precondition(RepoStart.phase(player:"",runner:"=== building the prefix") == "첫 실행 환경 준비 중")
-        precondition(RepoStart.phase(player:"Direct3D:",runner:"") == "그래픽 준비 중")
-        precondition(RepoStart.phase(player:"Steam - App ID",runner:"") == "메뉴 불러오는 중")
-        precondition(RepoStart.phase(player:"Switch to UI Inputs",runner:"") == nil)
-        precondition(RepoStart.phase(player:"",runner:"=== game exited status=0") == nil)
+        try checkStart(in:temp.appendingPathComponent("starts"))
         let scan = Manifest.scan(in: temp)
         precondition(scan.count == 1 && scan[0].state == .ready && scan[0].game.title == "PEAK")
         let alias = Game(title:"my shortcut",steam:3527290)

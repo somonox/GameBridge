@@ -62,6 +62,12 @@ enum MacSteam {
             }
         }
     }
+    // Native Mac games never write a Proton-ish run log.
+    static func isWindows(_ id:UInt32, in folder:URL = library) -> Bool {
+        guard let game = manifest(for:id,in:folder),
+              let files = try? FileManager.default.contentsOfDirectory(atPath:game.location(in:folder).path) else { return false }
+        return !files.contains { $0 == "Contents" || $0.hasSuffix(".app") }
+    }
     static func scan(games: [Game], index: inout ManifestIndex) -> [Manifest] {
         let ids = Set(games.compactMap { $0.steam })
         return index.scan(in: library).filter { record in
@@ -191,38 +197,67 @@ struct HighballSettings: Equatable {
     }.filter { $0 != HighballSettings() }
 }
 
-// Track this launch only. Sample the final few KB and never persist log content.
-struct RepoStart {
-    let started = Date()
+// Track this launch only. Sample a few KB and never persist log content.
+struct GameStart {
+    static let repo: UInt32 = 3241660
+    let id: UInt32
+    let started: Date
     let base: URL
-    init(library:URL = MacSteam.library) {
-        base = library.appendingPathComponent("compatdata/3241660")
+    private var launched: Date?
+    init(id:UInt32, library:URL = MacSteam.library, started:Date = Date()) {
+        self.id = id
+        self.started = started
+        base = library.appendingPathComponent("compatdata/\(id)")
     }
-    static func phase(player:String, runner:String) -> String? {
-        if player.contains("Switch to UI Inputs") || player.contains("Switch to Player Inputs") ||
-            player.contains("ApplicationQuit") || runner.contains("=== game exited status=") { return nil }
-        if player.contains("Steam - App ID") { return "메뉴 불러오는 중" }
+    // Steam runs setup helpers with the "run" verb before the game itself.
+    static func launching(_ runner:String) -> Bool { runner.contains("=== launching (waitforexitandrun)") }
+    static func phase(id:UInt32, player:String, runner:String) -> String? {
+        if player.contains("ApplicationQuit") || runner.contains("=== game exited status=") { return nil }
+        if id == repo {
+            if player.contains("Switch to UI Inputs") || player.contains("Switch to Player Inputs") { return nil }
+            if player.contains("Steam - App ID") { return "메뉴 불러오는 중" }
+        } else if player.contains("UnloadTime:") { return nil } // Unity finished loading its first scene.
         if player.contains("Direct3D:") { return "그래픽 준비 중" }
-        if !player.isEmpty || runner.contains("=== launching (") { return "게임 시작 중" }
+        if !player.isEmpty || launching(runner) { return "게임 시작 중" }
         if runner.contains("=== building the prefix") { return "첫 실행 환경 준비 중" }
         return runner.isEmpty ? "Steam 연결 중" : "Windows 환경 준비 중"
     }
-    func recent(_ path:String) -> String {
-        let url = base.appendingPathComponent(path)
+    private func recent(_ url:URL, tail:Bool) -> String {
         guard let attrs = try? url.resourceValues(forKeys:[.isRegularFileKey,.contentModificationDateKey]),
               attrs.isRegularFile == true, let time = attrs.contentModificationDate, time >= started,
               let file = try? FileHandle(forReadingFrom:url) else { return "" }
         defer { try? file.close() }
-        guard let size = try? file.seekToEnd() else { return "" }
         let limit:UInt64 = 16384
         do {
-            try file.seek(toOffset:size > limit ? size-limit : 0)
+            let size = try file.seekToEnd()
+            try file.seek(toOffset:tail && size > limit ? size-limit : 0)
             return String(decoding:try file.read(upToCount:Int(limit)) ?? Data(), as:UTF8.self)
         } catch { return "" }
     }
-    func phase() -> String? {
-        let log = recent("protonish-run.log").components(separatedBy:"=== notproton run").last ?? ""
-        let player = recent("pfx/drive_c/users/steamuser/AppData/LocalLow/semiwork/Repo/Player.log")
-        return Self.phase(player:player,runner:log)
+    // Unity writes LocalLow/<company>/<product>/Player.log. Its startup lines are
+    // at the top, so a chatty game cannot push them out of the sample.
+    private func player() -> String {
+        let fm = FileManager.default
+        let root = base.appendingPathComponent("pfx/drive_c/users/steamuser/AppData/LocalLow")
+        for company in (try? fm.contentsOfDirectory(atPath:root.path)) ?? [] {
+            let folder = root.appendingPathComponent(company)
+            for product in (try? fm.contentsOfDirectory(atPath:folder.path)) ?? [] {
+                let text = recent(folder.appendingPathComponent(product + "/Player.log"),tail:false)
+                if !text.isEmpty { return text }
+            }
+        }
+        return ""
+    }
+    mutating func phase(now:Date = Date()) -> String? {
+        let log = recent(base.appendingPathComponent("protonish-run.log"),tail:true)
+            .components(separatedBy:"=== notproton run").last ?? ""
+        let text = player()
+        if id != Self.repo && Self.launching(log) {
+            // Other engines leave no startup log. Stop instead of guessing.
+            let start = launched ?? now
+            launched = start
+            if now.timeIntervalSince(start) >= (text.isEmpty ? 20 : 60) { return nil }
+        }
+        return Self.phase(id:id,player:text,runner:log)
     }
 }

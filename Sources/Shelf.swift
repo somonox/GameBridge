@@ -90,7 +90,7 @@ struct Spotlight:View {
     @State private var image:NSImage?
     private var index:Int { options.firstIndex(of:game) ?? 0 }
     private var state:GameState { model.states[game.id] ?? .available }
-    private var starting:Bool { model.useMac && game.steam == 3241660 && !model.repoStatus.isEmpty }
+    private var starting:Bool { model.isStarting(game) }
     private var summary:String {
         var parts = [state == .ready ? "설치됨" : (state == .installing ? "설치 중" : "설치 전")]
         if let bytes = model.sizes[game.id] { parts.append(byteLabel(bytes)) }
@@ -128,7 +128,7 @@ struct Spotlight:View {
                 HStack(spacing:9) {
                     if starting {
                         ProgressView().controlSize(.small)
-                        Text(model.repoStatus).foregroundStyle(mint)
+                        Text(model.startStatus).foregroundStyle(mint)
                     } else {
                         Button { model.play(game) } label: {
                             Label(state.action,systemImage:state.symbol).labelStyle(.titleAndIcon).frame(minWidth:70)

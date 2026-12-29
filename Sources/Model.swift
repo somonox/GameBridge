@@ -48,8 +48,10 @@ import UniformTypeIdentifiers
     @Published var toRemove: Game?
     @Published var toUninstall: SteamUninstall?
     @Published var filter = ""
-    @Published private(set) var repoStatus = ""
-    private var repoWatch: Task<Void,Never>?
+    @Published private(set) var startStatus = ""
+    private var startingID: UInt32?
+    private var startWatch: Task<Void,Never>?
+    func isStarting(_ game:Game) -> Bool { useMac && startingID != nil && game.steam == startingID }
     private var writeAllowed = true
     private var ticket = UUID()
     private var lastLaunch = Date.distantPast
@@ -157,7 +159,7 @@ import UniformTypeIdentifiers
         message("목록에서만 삭제했습니다. 게임 파일은 그대로 남아 있습니다.")
     }
     private func uninstallTarget(_ game:Game) -> SteamUninstall? {
-        guard game.steam != 3241660 || (repoStatus.isEmpty && !installingMetal) else { return nil }
+        guard !isStarting(game), game.steam != GameStart.repo || !installingMetal else { return nil }
         return SteamUninstall(game,useMac:useMac,in:useMac ? MacSteam.library : Runtime.apps)
     }
     func askToUninstall(_ game: Game) {
@@ -233,11 +235,20 @@ import UniformTypeIdentifiers
             failure = "실행할 수 없습니다. " + error.localizedDescription
         }
     }
-    private func watchRepo() {
-        let progress = RepoStart()
-        repoStatus = "Steam 연결 중 · 0초"
-        repoWatch = Task { [weak self] in
-            defer { self?.repoStatus = "" }
+    private func stopWatching() {
+        startWatch?.cancel()
+        startWatch = nil
+        startingID = nil
+        startStatus = ""
+    }
+    private func watchStart(_ id:UInt32) {
+        stopWatching()
+        var progress = GameStart(id:id)
+        startingID = id
+        startStatus = "Steam 연결 중 · 0초"
+        startWatch = Task { [weak self] in
+            // A cancelled watch must not clear the status of the game that replaced it.
+            defer { if !Task.isCancelled { self?.stopWatching() } }
             let clock = ContinuousClock()
             let start = clock.now
             while !Task.isCancelled {
@@ -246,7 +257,7 @@ import UniformTypeIdentifiers
                 let second = start.duration(to:clock.now).components.seconds
                 guard second < 180 else { return }
                 guard self != nil, let phase = progress.phase() else { return }
-                self?.repoStatus = "\(phase) · \(second)초"
+                self?.startStatus = "\(phase) · \(second)초"
             }
         }
     }
@@ -258,14 +269,18 @@ import UniformTypeIdentifiers
         guard Date().timeIntervalSince(lastLaunch) > 1.2 else { return }
         lastLaunch = Date()
         let config = NSWorkspace.OpenConfiguration()
-        let track = request == .play(3241660)
-        if track { watchRepo() }
+        let track: Bool
+        if case .play(let id) = request, MacSteam.isWindows(id) {
+            track = true
+            watchStart(id)
+        } else { track = false }
+        let watch = startWatch
         config.activates = !track || NSRunningApplication.runningApplications(withBundleIdentifier:"com.valvesoftware.steam").isEmpty
         NSWorkspace.shared.open([request.address], withApplicationAt:MacSteam.launcher, configuration:config) { [weak self] _, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let error {
-                    if track { self.repoWatch?.cancel() }
+                    if track, self.startWatch == watch { self.stopWatching() }
                     self.failure = "Steam을 열 수 없습니다. " + error.localizedDescription
                 }
                 else { self.message(label) }
@@ -274,7 +289,7 @@ import UniformTypeIdentifiers
     }
     func play(_ game: Game) {
         if useMac, let id = game.steam {
-            if id == 3241660 && (!repoStatus.isEmpty || installingMetal) { return }
+            if isStarting(game) || (id == GameStart.repo && installingMetal) { return }
             let state = MacSteam.state(for:id)
             if state != states[game.id] { states[game.id] = state }
             let label: String
